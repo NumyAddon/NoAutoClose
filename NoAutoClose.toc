@@ -27,4 +27,6 @@
 
 libs\LibVersionCheck-1.0\LibVersionCheck-1.0.xml
 
+config.xml
+
 NoAutoclose.lua

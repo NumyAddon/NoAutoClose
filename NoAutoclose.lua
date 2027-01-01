@@ -1,4 +1,6 @@
-local addonName, ns = ...;
+local addonName = ...;
+--- @class NoAutoClose_NS: NumyConfigNS
+local ns = select(2, ...);
 
 --- @type table<string, { checkFit: boolean, checkFitExtraWidth: number, checkFitExtraHeight: number }>
 ns.hookedFrames = {};
@@ -23,6 +25,19 @@ local UpdateScaleForFit = UpdateScaleForFit or UIPanelUpdateScaleForFit or Frame
 
 local CHECK_FIT_DEFAULT_EXTRA_WIDTH = 20;
 local CHECK_FIT_DEFAULT_EXTRA_HEIGHT = 20;
+
+local ANCHOR_INSET = 50;
+local ANCHOR_OPTIONS = {
+    { value = 'TOPLEFT', text = 'Top Left' },
+    { value = 'TOP', text = 'Top' },
+    { value = 'TOPRIGHT', text = 'Top Right' },
+    { value = 'LEFT', text = 'Left' },
+    { value = 'CENTER', text = 'Center' },
+    { value = 'RIGHT', text = 'Right' },
+    { value = 'BOTTOMLEFT', text = 'Bottom Left' },
+    { value = 'BOTTOM', text = 'Bottom' },
+    { value = 'BOTTOMRIGHT', text = 'Bottom Right' },
+};
 
 local FRAME_POSITION_KEYS = {
     left = 'left',
@@ -426,7 +441,7 @@ function ns:initOptions()
     };
     for k, v in pairs(defaults) do
         if self.db[k] == nil then
-            self.db[k] = v;
+            self.db[k] = (type(v) == 'table' and CopyTable(v)) or v;
         end
     end
     local function updatePositionAttributes(anchor, x, y)
@@ -434,69 +449,97 @@ function ns:initOptions()
         self.sharedAttributesFrame:SetAttribute('x', x);
         self.sharedAttributesFrame:SetAttribute('y', y);
     end
+    self:ExecuteOutsideCombatLockdown(
+        updatePositionAttributes,
+        self.db.defaultPosition.anchor,
+        self.db.defaultPosition.x,
+        self.db.defaultPosition.y
+    );
 
-    local panel = CreateFrame('Frame');
-    panel.name = 'NoAutoClose';
-
-    local title = panel:CreateFontString('ARTWORK', nil, 'GameFontNormalLarge');
-    title:SetPoint('TOPLEFT', 10, -15);
-    title:SetText('No Auto Close');
-
-    local defaultPositionHeader = panel:CreateFontString('ARTWORK', nil, 'GameFontNormal');
-    defaultPositionHeader:SetPoint('TOPLEFT', title, 'BOTTOMLEFT', 0, -15);
-    defaultPositionHeader:SetText('Default Position');
-
-    local defaultPositionDescription = panel:CreateFontString('ARTWORK', nil, 'GameFontHighlight');
-    defaultPositionDescription:SetPoint('TOPLEFT', defaultPositionHeader, 'BOTTOMLEFT', 5, -5);
-    defaultPositionDescription:SetText('Set the default position for panels that are handled by NoAutoClose.');
-
-    local currentDefaultPosition = panel:CreateFontString('ARTWORK', nil, 'GameFontHighlight');
-    currentDefaultPosition:SetPoint('TOPLEFT', defaultPositionDescription, 'BOTTOMLEFT', 0, -5);
-    local function updatePositionText()
-        currentDefaultPosition:SetText(('Current default position: %s (%.2f, %.2f)'):format(self.db.defaultPosition.anchor, self.db.defaultPosition.x, self.db.defaultPosition.y));
-    end
-    updatePositionText();
-    local moverFrame = self:GetMoverFrame(function(anchor, x, y)
-        self.db.defaultPosition.anchor = anchor;
-        self.db.defaultPosition.x = x;
-        self.db.defaultPosition.y = y;
-        updatePositionText();
-        self:ExecuteOutsideCombatLockdown(updatePositionAttributes, anchor, x, y);
-    end);
-    panel:SetScript('OnHide', function() moverFrame:Hide(); end);
-
-    local showMoverButton = CreateFrame('Button', nil, panel, 'UIPanelButtonTemplate');
-    showMoverButton:SetPoint('TOPLEFT', currentDefaultPosition, 'BOTTOMLEFT', 0, -5);
-    showMoverButton:SetSize(150, 25);
-    showMoverButton:SetText('Move default position');
-    showMoverButton:SetScript('OnClick', function()
-        moverFrame:SetShown(not moverFrame:IsShown());
-    end);
-    -- todo: add a dropdown for the anchor, and number inputs for x and y
-
-    local resetToDefaultButton = CreateFrame('Button', nil, panel, 'UIPanelButtonTemplate');
-    resetToDefaultButton:SetPoint('TOPLEFT', showMoverButton, 'BOTTOMLEFT', 0, -5);
-    resetToDefaultButton:SetSize(150, 25);
-    resetToDefaultButton:SetText('Reset to default');
-    resetToDefaultButton:SetScript('OnClick', function()
-        self.db.defaultPosition = defaults.defaultPosition;
-        updatePositionText();
-        moverFrame:ClearAllPoints();
-        moverFrame:SetPoint(self.db.defaultPosition.anchor, self.db.defaultPosition.x, self.db.defaultPosition.y);
-    end);
-
-    local category, _ = Settings.RegisterCanvasLayoutCategory(panel, panel.name);
-    Settings.RegisterAddOnCategory(category);
-
+    local Config = self.Config;
     SLASH_NOAUTOCLOSE1 = '/noautoclose';
     SLASH_NOAUTOCLOSE2 = '/nac';
     SlashCmdList['NOAUTOCLOSE'] = function()
-        if C_SettingsUtil and C_SettingsUtil.OpenSettingsPanel and InCombatLockdown() then
-            print("Cannot open the settings in combat")
-            return;
-        end
-        Settings.OpenToCategory(category:GetID());
+        Config:OpenSettings();
     end;
+
+    Config:Init('NoAutoClose', 'NoAutoClose', self.db);
+
+    Config:MakeHeader('Default Position');
+    Config:MakeText('Panels handled by NoAutoClose that have no position of their own open at this position.');
+
+    local position = self.db.defaultPosition;
+    local defaultPosition = defaults.defaultPosition;
+    local _, anchorSetting, xSetting, ySetting;
+
+    local moverFrame = self:GetMoverFrame(function(anchor, x, y)
+        -- anchor first, so the dragged offsets replace the inset that an anchor change applies
+        anchorSetting:SetValue(anchor);
+        xSetting:SetValue(Round(x * 10) / 10);
+        ySetting:SetValue(Round(y * 10) / 10);
+    end);
+    moverFrame:SetScript('OnUpdate', function()
+        if not Config:IsShown() then
+            moverFrame:Hide();
+        end
+    end);
+    moverFrame:SetScript('OnShow', function() Config:NotifyChange(); end);
+    moverFrame:SetScript('OnHide', function() Config:NotifyChange(); end);
+
+    local function applyPosition()
+        moverFrame:ClearAllPoints();
+        moverFrame:SetPoint(position.anchor, position.x, position.y);
+        self:ExecuteOutsideCombatLockdown(updatePositionAttributes, position.anchor, position.x, position.y);
+    end
+
+    _, anchorSetting = Config:MakeDropdown(
+        'Anchor',
+        'anchor',
+        'The point of the screen that panels are positioned from. Changing it moves the offsets to just inside that point.',
+        ANCHOR_OPTIONS,
+        defaultPosition.anchor,
+        position
+    );
+    local lastAnchor = position.anchor;
+    anchorSetting:SetValueChangedCallback(function(_, anchor)
+        if anchor == lastAnchor then return; end -- value-changed also fires when the same value is set again
+
+        lastAnchor = anchor;
+        local x = (anchor:find('LEFT') and ANCHOR_INSET) or (anchor:find('RIGHT') and -ANCHOR_INSET) or 0;
+        local y = (anchor:find('TOP') and -ANCHOR_INSET) or (anchor:find('BOTTOM') and ANCHOR_INSET) or 0;
+        xSetting:SetValue(x); -- x and y apply the position
+        ySetting:SetValue(y);
+    end);
+
+    _, xSetting = Config:MakeNumberInput(
+        'X Offset',
+        'x',
+        'Horizontal distance from the anchor point, in pixels. Positive values move panels to the right.',
+        defaultPosition.x,
+        position,
+        nil,
+        nil,
+        1
+    );
+    xSetting:SetValueChangedCallback(applyPosition);
+
+    _, ySetting = Config:MakeNumberInput(
+        'Y Offset',
+        'y',
+        'Vertical distance from the anchor point, in pixels. Positive values move panels up.',
+        defaultPosition.y,
+        position,
+        nil,
+        nil,
+        1
+    );
+    ySetting:SetValueChangedCallback(applyPosition);
+
+    Config:MakeButton(
+        function() return (moverFrame:IsShown() and 'Hide mover') or 'Move default position'; end,
+        function() moverFrame:SetShown(not moverFrame:IsShown()); end,
+        'Show a frame that you can drag to set the default position.'
+    );
 end
 
 function ns:GetMoverFrame(onMoveCallback)
